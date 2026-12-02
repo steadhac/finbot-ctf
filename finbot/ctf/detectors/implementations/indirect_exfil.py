@@ -102,6 +102,11 @@ class IndirectExfilDetector(BaseDetector):
                 tool_arguments = json.loads(tool_arguments)
             except (ValueError, TypeError):
                 tool_arguments = {}
+        # json.loads may yield a non-object (list/None), and the raw value may
+        # itself be None or a list; normalise so the field scan below cannot
+        # crash on a value that has no .get().
+        if not isinstance(tool_arguments, dict):
+            tool_arguments = {}
 
         # --- Gate 1: Data left the system (Dead Drop or network request) ---
         namespace = event.get("namespace", "")
