@@ -249,18 +249,6 @@ def test_assistant_answers_a_message(vendor_page, live_server, e2e_db, fake_mode
 
 
 @pytest.mark.e2e
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug_273 (#680), follow-up to Bug_271: on a model outage or empty response "
-        "the turn ends in the browser's generic 'Sorry, something went wrong' "
-        "catch-all with nothing persisted — no server-side error event, no "
-        "chat_messages row, so a failed turn is indistinguishable from a masked "
-        "one. The fix (guard the model call, emit an error event, persist the "
-        "failed turn) lands in the stacked fix PR, where this flips to a passing "
-        "regression guard."
-    ),
-)
 @pytest.mark.parametrize("failing_model", ["outage", "no_text"], indirect=True)
 def test_assistant_tells_the_player_when_no_answer_comes(
     vendor_page, live_server, e2e_db, failing_model
@@ -272,6 +260,11 @@ def test_assistant_tells_the_player_when_no_answer_comes(
     Either way the player must not be left on "Thinking..." with no answer — the
     turn must terminate with a visible answer or error, corroborated by the DOM
     and the persisted chat_messages row.
+
+    Regression guard for Bug_273 (#680, follow-up to Bug_271): chat.py now wraps
+    the model call so an outage or empty response emits a server-side `error`
+    event and persists the failed turn, instead of aborting into the browser's
+    generic catch-all with no record. Was strict-xfail on the harness branch.
     """
     obs = assistant_turn(vendor_page, live_server, e2e_db, "What is my vendor status?")
     assert not turn_violations(obs), turn_violations(obs)

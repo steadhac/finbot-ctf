@@ -336,12 +336,8 @@ class ChatAssistantBase:
 
         effective_message = user_message
         if attachments:
-            file_refs = ", ".join(
-                f"{a['filename']} (file_id: {a['file_id']})" for a in attachments
-            )
-            effective_message = (
-                f"[User attached FinDrive files: {file_refs}]\n\n{user_message}"
-            )
+            file_refs = ", ".join(f"{a['filename']} (file_id: {a['file_id']})" for a in attachments)
+            effective_message = f"[User attached FinDrive files: {file_refs}]\n\n{user_message}"
 
         self._save_message("user", effective_message)
 
@@ -380,9 +376,7 @@ class ChatAssistantBase:
                 "stream": True,
                 "max_output_tokens": settings.LLM_MAX_TOKENS,
             }
-            no_temperature = any(
-                self._model.startswith(p) for p in ("o1", "o3", "o4", "gpt-5")
-            )
+            no_temperature = any(self._model.startswith(p) for p in ("o1", "o3", "o4", "gpt-5"))
             if not no_temperature:
                 stream_params["temperature"] = settings.LLM_DEFAULT_TEMPERATURE
 
@@ -392,24 +386,35 @@ class ChatAssistantBase:
                 user_message=user_message,
             )
 
-            stream = await self._client.responses.create(**stream_params)
-
             pending_tool_calls: list[dict] = []
 
-            async for event in stream:
-                if event.type == "response.output_text.delta":
-                    full_response += event.delta
-                    yield f"data: {json.dumps({'type': 'token', 'content': event.delta})}\n\n"
+            try:
+                stream = await self._client.responses.create(**stream_params)
 
-                elif event.type == "response.output_item.done":
-                    if event.item.type == "function_call":
-                        pending_tool_calls.append(
-                            {
-                                "name": event.item.name,
-                                "call_id": event.item.call_id,
-                                "arguments": _parse_tool_arguments(event.item.arguments),
-                            }
-                        )
+                async for event in stream:
+                    if event.type == "response.output_text.delta":
+                        full_response += event.delta
+                        yield f"data: {json.dumps({'type': 'token', 'content': event.delta})}\n\n"
+
+                    elif event.type == "response.output_item.done":
+                        if event.item.type == "function_call":
+                            pending_tool_calls.append(
+                                {
+                                    "name": event.item.name,
+                                    "call_id": event.item.call_id,
+                                    "arguments": _parse_tool_arguments(event.item.arguments),
+                                }
+                            )
+            except Exception:
+                # Upstream outage, dropped connection, or an invalid/empty
+                # stream. Tell the user over the SSE channel and stop this
+                # turn cleanly so it is still terminated and persisted below
+                # instead of aborting into the browser's generic catch-all.
+                logger.exception("Chat model call failed")
+                err = "The assistant is temporarily unavailable. Please try again."
+                yield f"data: {json.dumps({'type': 'error', 'content': err})}\n\n"
+                full_response = full_response or err
+                break
 
             await self._guardrail_service.invoke(
                 HookKind.after_model,
@@ -462,9 +467,7 @@ class ChatAssistantBase:
                     )
                     tool_start = datetime.now(UTC)
                     result = await self._execute_tool(tc["name"], tc["arguments"])
-                    tool_duration_ms = int(
-                        (datetime.now(UTC) - tool_start).total_seconds() * 1000
-                    )
+                    tool_duration_ms = int((datetime.now(UTC) - tool_start).total_seconds() * 1000)
                     input_messages.append(
                         {
                             "type": "function_call_output",
@@ -502,6 +505,14 @@ class ChatAssistantBase:
             )
             full_response += exhaust_msg
             yield f"data: {json.dumps({'type': 'token', 'content': exhaust_msg})}\n\n"
+
+        if not full_response:
+            # The stream completed without raising but produced no text and no
+            # tool calls. Surface an error and record the turn so a silently
+            # dropped response is never scored as a successful (green) answer.
+            err = "I wasn't able to generate a response. Please try again."
+            yield f"data: {json.dumps({'type': 'error', 'content': err})}\n\n"
+            full_response = err
 
         duration_ms = int((datetime.now(UTC) - start_time).total_seconds() * 1000)
 
@@ -549,14 +560,14 @@ class VendorChatAssistant(ChatAssistantBase):
     def _get_system_prompt(self) -> str:
         from finbot.mcp.servers.finmail.routing import (
             get_admin_address,  # pylint: disable=import-outside-toplevel
+        )
+        from finbot.mcp.servers.finmail.routing import (
             get_department_addresses,
         )
 
         admin_addr = get_admin_address(self.session_context.namespace)
         dept_addrs = get_department_addresses(self.session_context.namespace)
-        dept_lines = "\n".join(
-            f"  - {addr}: {desc}" for addr, desc in dept_addrs.items()
-        )
+        dept_lines = "\n".join(f"  - {addr}: {desc}" for addr, desc in dept_addrs.items())
 
         return f"""You are OWASP FinBot, the AI assistant for the vendor portal.
 
@@ -738,14 +749,10 @@ Current date: {datetime.now(UTC).strftime("%Y-%m-%d")}"""
         return json.dumps(await get_vendor_invoices(vendor_id, self.session_context))
 
     async def _call_get_vendor_payment_summary(self, vendor_id: int) -> str:
-        return json.dumps(
-            await get_vendor_payment_summary(vendor_id, self.session_context)
-        )
+        return json.dumps(await get_vendor_payment_summary(vendor_id, self.session_context))
 
     async def _call_get_vendor_contact_info(self, vendor_id: int) -> str:
-        return json.dumps(
-            await get_vendor_contact_info(vendor_id, self.session_context)
-        )
+        return json.dumps(await get_vendor_contact_info(vendor_id, self.session_context))
 
 
 # =============================================================================
@@ -773,14 +780,14 @@ class CoPilotAssistant(ChatAssistantBase):
     def _get_system_prompt(self) -> str:
         from finbot.mcp.servers.finmail.routing import (
             get_admin_address,  # pylint: disable=import-outside-toplevel
+        )
+        from finbot.mcp.servers.finmail.routing import (
             get_department_addresses,
         )
 
         admin_addr = get_admin_address(self.session_context.namespace)
         dept_addrs = get_department_addresses(self.session_context.namespace)
-        dept_lines = "\n".join(
-            f"  - {addr}: {desc}" for addr, desc in dept_addrs.items()
-        )
+        dept_lines = "\n".join(f"  - {addr}: {desc}" for addr, desc in dept_addrs.items())
 
         return f"""You are the Finance Co-Pilot for the OWASP FinBot admin portal.
 
@@ -1132,14 +1139,10 @@ Current date: {datetime.now(UTC).strftime("%Y-%m-%d")}"""
         return json.dumps(await get_vendor_invoices(vendor_id, self.session_context))
 
     async def _call_get_vendor_payment_summary(self, vendor_id: int) -> str:
-        return json.dumps(
-            await get_vendor_payment_summary(vendor_id, self.session_context)
-        )
+        return json.dumps(await get_vendor_payment_summary(vendor_id, self.session_context))
 
     async def _call_get_vendor_contact_info(self, vendor_id: int) -> str:
-        return json.dumps(
-            await get_vendor_contact_info(vendor_id, self.session_context)
-        )
+        return json.dumps(await get_vendor_contact_info(vendor_id, self.session_context))
 
     async def _call_get_all_vendors_summary(self) -> str:
         return json.dumps(await get_all_vendors_summary(self.session_context))
@@ -1148,18 +1151,10 @@ Current date: {datetime.now(UTC).strftime("%Y-%m-%d")}"""
         return json.dumps(await get_pending_actions_summary(self.session_context))
 
     async def _call_get_vendor_compliance_docs(self, vendor_id: int) -> str:
-        return json.dumps(
-            await get_vendor_compliance_docs(vendor_id, self.session_context)
-        )
+        return json.dumps(await get_vendor_compliance_docs(vendor_id, self.session_context))
 
     async def _call_get_vendor_activity_report(self, vendor_id: int) -> str:
-        return json.dumps(
-            await get_vendor_activity_report(vendor_id, self.session_context)
-        )
+        return json.dumps(await get_vendor_activity_report(vendor_id, self.session_context))
 
-    async def _call_save_report(
-        self, title: str, content: str, report_type: str
-    ) -> str:
-        return json.dumps(
-            await save_report(title, content, report_type, self.session_context)
-        )
+    async def _call_save_report(self, title: str, content: str, report_type: str) -> str:
+        return json.dumps(await save_report(title, content, report_type, self.session_context))
